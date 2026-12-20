@@ -27,6 +27,13 @@ namespace KrupnyShrift
         public int iPaddedBorderWidth;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct ICONMETRICS
+    {
+        public int cbSize, iHorzSpacing, iVertSpacing, iTitleWrap;
+        public LOGFONT lfFont;
+    }
+
     /// <summary>Что и как менять.</summary>
     public class FontChoice
     {
@@ -48,6 +55,7 @@ namespace KrupnyShrift
     {
         const uint SPI_GETICONTITLELOGFONT = 0x001F, SPI_SETICONTITLELOGFONT = 0x0022;
         const uint SPI_GETNONCLIENTMETRICS = 0x0029, SPI_SETNONCLIENTMETRICS = 0x002A;
+        const uint SPI_GETICONMETRICS = 0x002D, SPI_SETICONMETRICS = 0x002E;
         const uint SPIF_UPDATEINIFILE = 0x01;
         const uint WM_SETTINGCHANGE = 0x001A, SMTO_ABORTIFHUNG = 0x0002;
         static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
@@ -56,6 +64,8 @@ namespace KrupnyShrift
         static extern bool SpiMetrics(uint action, uint param, ref NONCLIENTMETRICS v, uint flags);
         [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
         static extern bool SpiFont(uint action, uint param, ref LOGFONT v, uint flags);
+        [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
+        static extern bool SpiIcons(uint action, uint param, ref ICONMETRICS v, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam, string lParam, uint flags, uint timeout, out IntPtr result);
         [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
@@ -96,15 +106,37 @@ namespace KrupnyShrift
             return lf;
         }
 
+        public static ICONMETRICS GetIconMetrics()
+        {
+            var im = new ICONMETRICS();
+            im.cbSize = Marshal.SizeOf(typeof(ICONMETRICS));
+            if (!SpiIcons(SPI_GETICONMETRICS, (uint)im.cbSize, ref im, 0)) throw new Win32Exception();
+            return im;
+        }
+
+        /// <summary>Шрифт значков вместе с расстоянием между значками рабочего стола.</summary>
+        static void SetIconMetrics(ICONMETRICS im)
+        {
+            im.cbSize = Marshal.SizeOf(typeof(ICONMETRICS));
+            if (!SpiIcons(SPI_SETICONMETRICS, (uint)im.cbSize, ref im, SPIF_UPDATEINIFILE)) throw new Win32Exception();
+        }
+
+        /// <summary>
+        /// Расстояние между значками под размер шрифта подписей. При 9 пт — стандарт Windows (75 x 75 при 96 dpi),
+        /// крупнее — шире (длинные имена) и выше (две строки подписи), чтобы подписи не наезжали.
+        /// </summary>
+        public static void Spacing(int iconLfHeight, out int horz, out int vert)
+        {
+            int px = Math.Abs(iconLfHeight);
+            if (px == 0) px = PtToPx(9);
+            horz = Math.Max(Scale96(75), (int)Math.Round(Scale96(75) * px / (double)PtToPx(9)));
+            vert = Scale96(75) + Math.Max(0, (int)Math.Round((px - PtToPx(9)) * 2.7)); // две строки подписи
+        }
+
         static void SetMetrics(NONCLIENTMETRICS m)
         {
             m.cbSize = Marshal.SizeOf(typeof(NONCLIENTMETRICS));
             if (!SpiMetrics(SPI_SETNONCLIENTMETRICS, (uint)m.cbSize, ref m, SPIF_UPDATEINIFILE)) throw new Win32Exception();
-        }
-
-        static void SetIconFont(LOGFONT lf)
-        {
-            if (!SpiFont(SPI_SETICONTITLELOGFONT, (uint)Marshal.SizeOf(typeof(LOGFONT)), ref lf, SPIF_UPDATEINIFILE)) throw new Win32Exception();
         }
 
         /// <summary>
@@ -123,6 +155,51 @@ namespace KrupnyShrift
             t.IsBackground = true;
             t.Start();
             t.Join(15000);
+        }
+
+        /// <summary>
+        /// Выполняет шаг не дольше ms. SystemParametersInfo для шрифтов сама перерисовывает все окна и может
+        /// бесконечно ждать зависшее чужое окно — тогда не ждём: значения к этому времени уже записаны.
+        /// </summary>
+        static bool Step(string what, Action a, int ms, System.Text.StringBuilder log)
+        {
+            Exception err = null;
+            var t = new System.Threading.Thread(delegate ()
+            {
+                try { a(); } catch (Exception ex) { err = ex; }
+            });
+            t.IsBackground = true;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            t.Start();
+            bool done = t.Join(ms);
+            log.AppendLine(what + ": " + (done ? "ok" : "timeout") + " " + sw.ElapsedMilliseconds + " ms" + (err != null ? " " + err.Message : ""));
+            if (err != null) throw err;
+            return done;
+        }
+
+        static void SaveLog(System.Text.StringBuilder log)
+        {
+            try
+            {
+                Directory.CreateDirectory(DataDir);
+                File.WriteAllText(Path.Combine(DataDir, "log.txt"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + Environment.NewLine + log);
+            }
+            catch { }
+        }
+
+        /// <summary>Записывает и рассылает. false — какое-то окно не ответило вовремя (не ждали его).</summary>
+        static bool Write(ICONMETRICS? icons, NONCLIENTMETRICS? metrics)
+        {
+            var log = new System.Text.StringBuilder();
+            bool ok = true;
+            try
+            {
+                if (icons.HasValue) { var im = icons.Value; ok &= Step("icons", delegate { SetIconMetrics(im); }, 10000, log); }
+                if (metrics.HasValue) { var m = metrics.Value; ok &= Step("metrics", delegate { SetMetrics(m); }, 15000, log); }
+                ok &= Step("notify", delegate { Notify(metrics.HasValue, icons.HasValue); }, 16000, log);
+            }
+            finally { SaveLog(log); }
+            return ok;
         }
 
         static LOGFONT Make(LOGFONT lf, FontChoice c, int px)
@@ -161,14 +238,15 @@ namespace KrupnyShrift
             if (c.Icons) icon = Make(icon, c, px);
         }
 
-        public static void Apply(FontChoice c)
+        public static bool Apply(FontChoice c)
         {
             var m = GetMetrics();
-            var icon = GetIconFont();
+            var im = GetIconMetrics();
+            var icon = im.lfFont;
             Compute(c, ref m, ref icon);
-            if (c.Icons) SetIconFont(icon);
-            if (c.AnyMetrics) SetMetrics(m);
-            Notify(c.AnyMetrics, c.Icons);
+            im.lfFont = icon;
+            Spacing(icon.lfHeight, out im.iHorzSpacing, out im.iVertSpacing);
+            return Write(c.Icons ? im : (ICONMETRICS?)null, c.AnyMetrics ? m : (NONCLIENTMETRICS?)null);
         }
 
         // ---------- Резервная копия «как было до программы» ----------
@@ -180,6 +258,7 @@ namespace KrupnyShrift
         static string NcmFile { get { return Path.Combine(DataDir, "backup_metrics.bin"); } }
         static string IconFile { get { return Path.Combine(DataDir, "backup_icon.bin"); } }
         static string DpiFile { get { return Path.Combine(DataDir, "backup_dpi.txt"); } }
+        static string SpacingFile { get { return Path.Combine(DataDir, "backup_spacing.txt"); } }
 
         public static bool HasBackup { get { return File.Exists(NcmFile) && File.Exists(IconFile); } }
 
@@ -191,13 +270,15 @@ namespace KrupnyShrift
             File.WriteAllBytes(NcmFile, ToBytes(GetMetrics()));
             File.WriteAllBytes(IconFile, ToBytes(GetIconFont()));
             File.WriteAllText(DpiFile, Dpi.ToString(CultureInfo.InvariantCulture));
+            var im = GetIconMetrics();
+            File.WriteAllText(SpacingFile, im.iHorzSpacing.ToString(CultureInfo.InvariantCulture) + " " + im.iVertSpacing.ToString(CultureInfo.InvariantCulture));
         }
 
-        public static void RestoreBackup()
+        public static bool RestoreBackup()
         {
             var m = FromBytes<NONCLIENTMETRICS>(File.ReadAllBytes(NcmFile));
             var icon = FromBytes<LOGFONT>(File.ReadAllBytes(IconFile));
-            int savedDpi;
+            int savedDpi = 0;
             if (File.Exists(DpiFile) && int.TryParse(File.ReadAllText(DpiFile).Trim(), out savedDpi) && savedDpi > 0 && savedDpi != Dpi)
             {
                 // Масштаб экрана поменяли после сохранения — пересчитываем под текущий.
@@ -213,9 +294,18 @@ namespace KrupnyShrift
                 m.lfMessageFont.lfHeight = Sc(m.lfMessageFont.lfHeight, k);
                 icon.lfHeight = Sc(icon.lfHeight, k);
             }
-            SetIconFont(icon);
-            SetMetrics(m);
-            Notify(true, true);
+            var im = GetIconMetrics();
+            im.lfFont = icon;
+            // Резервные копии до 1.0.3 без расстояний — считаем их по шрифту.
+            Spacing(icon.lfHeight, out im.iHorzSpacing, out im.iVertSpacing);
+            if (File.Exists(SpacingFile))
+            {
+                string[] p = File.ReadAllText(SpacingFile).Trim().Split(' ');
+                int h, v;
+                if (p.Length == 2 && int.TryParse(p[0], out h) && int.TryParse(p[1], out v) && h > 0 && v > 0 && (savedDpi <= 0 || savedDpi == Dpi))
+                { im.iHorzSpacing = h; im.iVertSpacing = v; }
+            }
+            return Write(im, m);
         }
 
         static int Sc(int v, double k) { return (int)Math.Round(v * k); }

@@ -74,6 +74,12 @@ namespace KrupnyShrift
             var big = m; var bigIcon = icon;
             var c = new FontChoice(); c.Pt = 16; c.Face = "Verdana"; c.Bold = true;
             NativeFonts.Compute(c, ref big, ref bigIcon);
+            var im = NativeFonts.GetIconMetrics();
+            int sh, sv, bh, bv;
+            NativeFonts.Spacing(stdIcon.lfHeight, out sh, out sv);
+            NativeFonts.Spacing(NativeFonts.PtToPx(16), out bh, out bv);
+            sb.AppendLine("spacing now=" + im.iHorzSpacing + "x" + im.iVertSpacing + " wrap=" + im.iTitleWrap +
+                          " standard=" + sh + "x" + sv + " 16pt=" + bh + "x" + bv);
             sb.AppendLine("16pt: captionH=" + big.iCaptionHeight + " menuH=" + big.iMenuHeight + " " + Describe("menu", big.lfMenuFont));
 
             sb.AppendLine("parse v1.2=" + Updater.ParseVersion("v1.2") + " 1.10>1.9=" + (Updater.ParseVersion("1.10") > Updater.ParseVersion("1.9")));

@@ -36,7 +36,7 @@ namespace KrupnyShrift
         Font previewFont;
         ComboBox fontBox;
         CheckBox boldBox, cbIcons, cbMenus, cbCaptions, cbMessages, cbStatus;
-        Button applyBtn, undoBtn, standardBtn;
+        Button applyBtn, undoBtn, standardBtn, explorerBtn;
         Panel updateBar;
         Label updateText;
         Button updateBtn, updateLater;
@@ -155,6 +155,11 @@ namespace KrupnyShrift
             status.Font = fBig;
             status.Margin = new Padding(0, S(8), 0, S(4));
             Add(status);
+
+            explorerBtn = Btn("Обновить окна папок (перезапустить Проводник)", Soft, Ink, fBase);
+            explorerBtn.Click += delegate { DoRestartExplorer(); };
+            explorerBtn.Visible = false;
+            Add(explorerBtn);
 
             // Ещё способы
             Add(Heading("Ещё способы увеличить всё сразу"));
@@ -383,25 +388,28 @@ namespace KrupnyShrift
             status.ForeColor = ok ? Accent : Error;
         }
 
-        void RunInBackground(string busyText, Action work, string doneText)
+        void RunInBackground(string busyText, Func<bool> work, string doneText)
         {
-            applyBtn.Enabled = undoBtn.Enabled = standardBtn.Enabled = false;
+            applyBtn.Enabled = undoBtn.Enabled = standardBtn.Enabled = explorerBtn.Enabled = false;
             UseWaitCursor = true;
             SetStatus(busyText, true);
             status.ForeColor = Ink;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string err = null;
-                try { work(); }
+                bool inTime = true;
+                try { inTime = work(); }
                 catch (Exception ex) { err = ex.Message; }
                 BeginInvoke((Action)delegate
                 {
                     UseWaitCursor = false;
-                    applyBtn.Enabled = standardBtn.Enabled = true;
+                    Cursor.Current = Cursors.Default;
+                    applyBtn.Enabled = standardBtn.Enabled = explorerBtn.Enabled = true;
                     if (err == null)
                     {
                         LoadFromSystem();
-                        SetStatus(doneText, true);
+                        SetStatus(inTime ? doneText : doneText + " " + SlowTail, true);
+                        explorerBtn.Visible = true;
                     }
                     else
                     {
@@ -413,9 +421,10 @@ namespace KrupnyShrift
         }
 
         const string Busy = "Применяю… Подождите несколько секунд.";
-        const string DoneTail = "Если какое-то окно не изменилось — закройте его и откройте снова. " +
-                            "Если не помогло — выйдите из Windows и войдите снова (или перезагрузите компьютер).";
         const string Done = "Готово! " + DoneTail;
+        const string SlowTail = "(Какая-то программа долго не отвечала — её окно обновится, когда её закроют и откроют снова.)";
+        const string DoneTail = "Если в открытых папках имена наезжают друг на друга — нажмите кнопку ниже или закройте папку " +
+                            "и откройте снова. Если что-то не изменилось — выйдите из Windows и войдите снова (или перезагрузите компьютер).";
 
         void DoApply()
         {
@@ -425,19 +434,26 @@ namespace KrupnyShrift
                 SetStatus("Отметьте в пункте 3 хотя бы одну строчку — что увеличить.", false);
                 return;
             }
-            RunInBackground(Busy, delegate { NativeFonts.EnsureBackup(); NativeFonts.Apply(c); }, Done);
+            RunInBackground(Busy, delegate { NativeFonts.EnsureBackup(); return NativeFonts.Apply(c); }, Done);
         }
 
         void DoUndo()
         {
             if (!NativeFonts.HasBackup) return;
-            RunInBackground(Busy, delegate { NativeFonts.RestoreBackup(); }, "Вернул шрифты, какие были до программы. " + DoneTail);
+            RunInBackground(Busy, delegate { return NativeFonts.RestoreBackup(); }, "Вернул шрифты, какие были до программы. " + DoneTail);
         }
 
         void DoStandard()
         {
-            RunInBackground(Busy, delegate { NativeFonts.EnsureBackup(); NativeFonts.Apply(FontChoice.WindowsDefault()); },
+            RunInBackground(Busy, delegate { NativeFonts.EnsureBackup(); return NativeFonts.Apply(FontChoice.WindowsDefault()); },
                 "Поставил обычные шрифты Windows. " + DoneTail);
+        }
+
+        void DoRestartExplorer()
+        {
+            RunInBackground("Перезапускаю Проводник… Панель задач на пару секунд пропадёт — так и должно быть.",
+                delegate { ExplorerRestart.Run(); return true; },
+                "Проводник перезапущен — открытые папки откроются заново уже с новыми расстояниями.");
         }
 
         static void Open(string url)
