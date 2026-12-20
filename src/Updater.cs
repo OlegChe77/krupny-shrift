@@ -57,11 +57,19 @@ namespace KrupnyShrift
             return info;
         }
 
-        /// <summary>Скачивает и распаковывает обновление. Возвращает путь к новой программе.</summary>
+        static string AppDir { get { return Path.GetDirectoryName(Application.ExecutablePath); } }
+        static string UpdateDir { get { return Path.Combine(AppDir, "update"); } }
+        static string OldExe { get { return Application.ExecutablePath + ".old"; } }
+
+        /// <summary>
+        /// Скачивает и распаковывает обновление в папку update рядом с программой (не во временную папку:
+        /// запуск .exe из %TEMP% антивирусы считают признаком вируса). Возвращает путь к новой программе.
+        /// </summary>
         public static string Download(Info info)
         {
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
-            string tmp = Path.Combine(Path.GetTempPath(), "KrupnyShrift_update_" + DateTime.Now.Ticks);
+            string tmp = UpdateDir;
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
             Directory.CreateDirectory(tmp);
             string zip = Path.Combine(tmp, "update.zip");
             using (var wc = new WebClient())
@@ -76,16 +84,57 @@ namespace KrupnyShrift
             return found[0];
         }
 
-        /// <summary>Запускает новую версию, которая заменит старую, и закрывает эту.</summary>
-        public static void StartInstall(string newExe)
+        /// <summary>
+        /// Ставит обновление сама (без запуска второй копии и без перезаписи чужого процесса):
+        /// переименовывает свой .exe в .old (Windows это разрешает и для запущенного файла),
+        /// кладёт на его место новые файлы и запускает новую версию. Вызывающий после этого закрывает программу.
+        /// </summary>
+        public static void Install(string newExe)
         {
-            string oldExe = Application.ExecutablePath;
-            var psi = new ProcessStartInfo(newExe, "/apply-update \"" + oldExe + "\" " + Process.GetCurrentProcess().Id);
+            string self = Application.ExecutablePath;
+            string old = OldExe;
+            if (File.Exists(old)) File.Delete(old);
+            File.Move(self, old);
+            try
+            {
+                CopyDir(Path.GetDirectoryName(newExe), AppDir, self);
+            }
+            catch (Exception)
+            {
+                if (!File.Exists(self)) File.Move(old, self);
+                throw;
+            }
+            var psi = new ProcessStartInfo(self);
             psi.UseShellExecute = false;
+            psi.WorkingDirectory = AppDir;
             Process.Start(psi);
         }
 
-        /// <summary>Выполняется уже новой версией (из временной папки): ждёт закрытия старой, копирует файлы, запускает.</summary>
+        /// <summary>При запуске: убирает старый .exe и скачанный архив после обновления.</summary>
+        public static void CleanupAsync()
+        {
+            if (!File.Exists(OldExe) && !Directory.Exists(UpdateDir)) return;
+            var t = new Thread(delegate ()
+            {
+                for (int i = 0; i < 30; i++) // старая копия может ещё закрываться
+                {
+                    try
+                    {
+                        if (File.Exists(OldExe)) File.Delete(OldExe);
+                        if (Directory.Exists(UpdateDir)) Directory.Delete(UpdateDir, true);
+                        return;
+                    }
+                    catch (Exception) { Thread.Sleep(1000); }
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        /// <summary>
+        /// Старая схема версии 1.0: она запускает новую версию из временной папки с /apply-update.
+        /// Оставлено, чтобы 1.0 могла обновиться; сами новые версии так больше не делают.
+        /// </summary>
         public static void ApplyUpdate(string oldExe, string pid)
         {
             try
@@ -115,6 +164,7 @@ namespace KrupnyShrift
             {
                 string name = Path.GetFileName(f);
                 if (name.StartsWith("backup", StringComparison.OrdinalIgnoreCase)) continue; // данные пользователя
+                if (name.EndsWith(".old", StringComparison.OrdinalIgnoreCase)) continue;
                 string target = string.Equals(name, ExeName, StringComparison.OrdinalIgnoreCase)
                     ? oldExe : Path.Combine(dst, name);
                 for (int i = 0; ; i++)
@@ -125,7 +175,8 @@ namespace KrupnyShrift
                 }
             }
             foreach (string d in Directory.GetDirectories(src))
-                CopyDir(d, Path.Combine(dst, Path.GetFileName(d)), oldExe);
+                if (!string.Equals(Path.GetFileName(d), "update", StringComparison.OrdinalIgnoreCase))
+                    CopyDir(d, Path.Combine(dst, Path.GetFileName(d)), oldExe);
         }
     }
 }

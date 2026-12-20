@@ -5,7 +5,7 @@
 ## Файлы
 - `src/NativeFonts.cs` — SystemParametersInfo: NONCLIENTMETRICS + шрифт значков; `Compute` (чистый расчёт), `Apply`, резервная копия в `%APPDATA%\KrupnyShrift\backup_*`.
 - `src/MainForm.cs` — интерфейс (крупный, всё на FlowLayoutPanel), кнопки «Помощь проекту» и «Контакты».
-- `src/Updater.cs` — самообновление: `releases/latest` репозитория `OlegChe77/krupny-shrift`, ZIP-ассет, новая версия запускается с `/apply-update <старый exe> <pid>` и копирует себя на место старой.
+- `src/Updater.cs` — самообновление: `releases/latest` репозитория `OlegChe77/krupny-shrift`, ZIP качается в `update\` рядом с программой, свой .exe переименовывается в `.old`, новые файлы кладутся на место, новая версия запускается и при старте удаляет `.old` и `update\`. `/apply-update` — только для обновления со старой 1.0. Ключ `/update` — обновиться без окна (для проверки).
 - `src/Program.cs` — вход; `/selftest <папка>` — проверка без записи в систему (report.txt + form.png).
 - `VERSION` → при сборке пишется `src/Version.g.cs`.
 - `tools/make_icon.ps1` — рисует `assets/app.ico`.
@@ -22,4 +22,5 @@
 - У CheckBox с Appearance.Button AutoSize считает неверно — размер задаётся вручную.
 - build.ps1 и tools/*.ps1 — только ASCII (PowerShell 5.1 читает без BOM как ANSI).
 - SPIF_SENDCHANGE не использовать: рассылка ждёт каждое окно без таймаута и навсегда виснет на зависшем (приостановленные «Параметры»). Пишем с SPIF_UPDATEINIFILE, затем `Notify` — SendMessageTimeout с SMTO_ABORTIFHUNG. Шрифт значков пишется первым.
+- Bitdefender (ATC) удалял программу при старой схеме обновления: .exe из %TEMP% ждёт чужой процесс и перезаписывает его .exe. Не возвращать её; не запускать .exe из %TEMP%. Сведения о файле — `src/AssemblyInfo.cs`.
 - Не тестировать Apply на машине разработчика без спроса — меняет шрифты системы.

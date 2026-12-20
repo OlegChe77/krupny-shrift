@@ -18,6 +18,14 @@ namespace KrupnyShrift
                 return;
             }
 
+            if (args.Length >= 1 && args[0] == "/update")
+            {
+                // Обновиться без окна (для проверки схемы обновления).
+                Updater.Info info = Updater.Check();
+                if (info != null) Updater.Install(Updater.Download(info));
+                return;
+            }
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -26,6 +34,7 @@ namespace KrupnyShrift
                 SelfTest(args[1]);
                 return;
             }
+            Updater.CleanupAsync();
             Application.Run(new MainForm());
         }
 

@@ -480,7 +480,8 @@ namespace KrupnyShrift
                 try
                 {
                     string newExe = Updater.Download(info);
-                    BeginInvoke((Action)delegate { Updater.StartInstall(newExe); Application.Exit(); });
+                    Updater.Install(newExe);
+                    BeginInvoke((Action)delegate { Application.Exit(); });
                 }
                 catch (Exception ex)
                 {
