@@ -48,12 +48,16 @@ namespace KrupnyShrift
     {
         const uint SPI_GETICONTITLELOGFONT = 0x001F, SPI_SETICONTITLELOGFONT = 0x0022;
         const uint SPI_GETNONCLIENTMETRICS = 0x0029, SPI_SETNONCLIENTMETRICS = 0x002A;
-        const uint SPIF_UPDATEINIFILE = 0x01, SPIF_SENDCHANGE = 0x02;
+        const uint SPIF_UPDATEINIFILE = 0x01;
+        const uint WM_SETTINGCHANGE = 0x001A, SMTO_ABORTIFHUNG = 0x0002;
+        static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
 
         [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
         static extern bool SpiMetrics(uint action, uint param, ref NONCLIENTMETRICS v, uint flags);
         [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
         static extern bool SpiFont(uint action, uint param, ref LOGFONT v, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam, string lParam, uint flags, uint timeout, out IntPtr result);
         [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
         [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
         [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr dc, int index);
@@ -95,12 +99,30 @@ namespace KrupnyShrift
         static void SetMetrics(NONCLIENTMETRICS m)
         {
             m.cbSize = Marshal.SizeOf(typeof(NONCLIENTMETRICS));
-            if (!SpiMetrics(SPI_SETNONCLIENTMETRICS, (uint)m.cbSize, ref m, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE)) throw new Win32Exception();
+            if (!SpiMetrics(SPI_SETNONCLIENTMETRICS, (uint)m.cbSize, ref m, SPIF_UPDATEINIFILE)) throw new Win32Exception();
         }
 
         static void SetIconFont(LOGFONT lf)
         {
-            if (!SpiFont(SPI_SETICONTITLELOGFONT, (uint)Marshal.SizeOf(typeof(LOGFONT)), ref lf, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE)) throw new Win32Exception();
+            if (!SpiFont(SPI_SETICONTITLELOGFONT, (uint)Marshal.SizeOf(typeof(LOGFONT)), ref lf, SPIF_UPDATEINIFILE)) throw new Win32Exception();
+        }
+
+        /// <summary>
+        /// Сообщает окнам, что шрифты поменялись. Не через SPIF_SENDCHANGE: тот ждёт каждое окно без
+        /// ограничения и навсегда виснет на любом зависшем (например, приостановленные «Параметры»).
+        /// Здесь зависшие окна пропускаются, на остальные — не больше 2 с, а всего ждём не дольше 15 с.
+        /// </summary>
+        static void Notify(bool metrics, bool icons)
+        {
+            var t = new System.Threading.Thread(delegate ()
+            {
+                IntPtr r;
+                if (icons) SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, new IntPtr(SPI_SETICONTITLELOGFONT), "WindowMetrics", SMTO_ABORTIFHUNG, 2000, out r);
+                if (metrics) SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, new IntPtr(SPI_SETNONCLIENTMETRICS), "WindowMetrics", SMTO_ABORTIFHUNG, 2000, out r);
+            });
+            t.IsBackground = true;
+            t.Start();
+            t.Join(15000);
         }
 
         static LOGFONT Make(LOGFONT lf, FontChoice c, int px)
@@ -144,8 +166,9 @@ namespace KrupnyShrift
             var m = GetMetrics();
             var icon = GetIconFont();
             Compute(c, ref m, ref icon);
-            if (c.AnyMetrics) SetMetrics(m);
             if (c.Icons) SetIconFont(icon);
+            if (c.AnyMetrics) SetMetrics(m);
+            Notify(c.AnyMetrics, c.Icons);
         }
 
         // ---------- Резервная копия «как было до программы» ----------
@@ -190,8 +213,9 @@ namespace KrupnyShrift
                 m.lfMessageFont.lfHeight = Sc(m.lfMessageFont.lfHeight, k);
                 icon.lfHeight = Sc(icon.lfHeight, k);
             }
-            SetMetrics(m);
             SetIconFont(icon);
+            SetMetrics(m);
+            Notify(true, true);
         }
 
         static int Sc(int v, double k) { return (int)Math.Round(v * k); }
